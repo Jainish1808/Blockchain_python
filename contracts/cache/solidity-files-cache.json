@@ -1,0 +1,41 @@
+{
+  "_format": "hh-sol-cache-2",
+  "files": {
+    "C:\\Users\\jaini\\IntellijIdea\\IGenerate_PYTHON_INTERN\\Project_with_Blockchain\\Project_2\\contracts\\contracts\\DocumentVault.sol": {
+      "lastModificationDate": 1757241198755,
+      "contentHash": "537794fa59e7ed96f713e6837518b656",
+      "sourceName": "contracts/DocumentVault.sol",
+      "solcConfig": {
+        "version": "0.8.24",
+        "settings": {
+          "evmVersion": "paris",
+          "optimizer": {
+            "enabled": false,
+            "runs": 200
+          },
+          "outputSelection": {
+            "*": {
+              "*": [
+                "abi",
+                "evm.bytecode",
+                "evm.deployedBytecode",
+                "evm.methodIdentifiers",
+                "metadata"
+              ],
+              "": [
+                "ast"
+              ]
+            }
+          }
+        }
+      },
+      "imports": [],
+      "versionPragmas": [
+        "^0.8.24"
+      ],
+      "artifacts": [
+        "DocumentVault"
+      ]
+    }
+  }
+}

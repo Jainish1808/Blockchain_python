@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+web3
+python-dotenv
+cryptography
+pysha3
+python-multipart
+google-generativeai
+watchdog
+PyJWT

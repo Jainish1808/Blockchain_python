@@ -1,0 +1,57 @@
+version: '3.8'
+
+services:
+  ganache:
+    image: trufflesuite/ganache:v7.9.2
+    ports:
+      - "8545:8545"
+    command: >
+      ganache
+      --mnemonic "myth like bonus scare over problem client lizard pioneer submit female collect"
+      --db "/data"
+      --server.host "0.0.0.0"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - ./contracts/artifacts:/app/contracts/artifacts
+    environment:
+      - GANACHE_URL=http://ganache:8545
+      - DEPLOYER_PRIVATE_KEY=0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d # Corresponds to the first account from the mnemonic
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - JWT_SECRET=${JWT_SECRET}
+    depends_on:
+      - ganache
+    command: >
+      bash -c "
+        echo 'Waiting for Ganache to be ready...' &&
+        while ! nc -z ganache 8545; do
+          sleep 1;
+        done;
+        echo 'Ganache is ready. Compiling and deploying contract...';
+        cd /app/contracts &&
+        npm install &&
+        npx hardhat compile &&
+        cd /app &&
+        python -m scripts.deploy &&
+        echo 'Starting backend server...' &&
+        uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      "
+
+  frontend:
+    image: nginx:1.21.6-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./frontend:/usr/share/nginx/html
+    depends_on:
+      - backend
+
+networks:
+  default:
+    driver: bridge

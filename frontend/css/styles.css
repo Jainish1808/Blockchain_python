@@ -1,0 +1,101 @@
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+    background-color: #f4f7f6;
+    color: #333;
+    margin: 0;
+    padding: 20px;
+}
+
+.container {
+    max-width: 900px;
+    margin: 0 auto;
+    background: #fff;
+    padding: 20px;
+    border-radius: 8px;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+}
+
+header {
+    text-align: center;
+    border-bottom: 1px solid #eee;
+    padding-bottom: 20px;
+    margin-bottom: 20px;
+}
+
+h1 {
+    color: #2c3e50;
+}
+
+h2 {
+    color: #34495e;
+    border-bottom: 2px solid #3498db;
+    padding-bottom: 10px;
+    margin-top: 40px;
+}
+
+button {
+    background-color: #3498db;
+    color: white;
+    border: none;
+    padding: 10px 15px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 16px;
+    transition: background-color 0.3s;
+}
+
+button:hover {
+    background-color: #2980b9;
+}
+
+input[type="file"] {
+    margin-bottom: 10px;
+}
+
+form {
+    margin-top: 20px;
+}
+
+#walletAddress {
+    margin-top: 15px;
+    font-weight: bold;
+    color: #27ae60;
+}
+
+section {
+    margin-bottom: 40px;
+}
+
+#docsGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 20px;
+    margin-top: 20px;
+}
+
+.doc-card {
+    background: #ecf0f1;
+    border: 1px solid #bdc3c7;
+    border-radius: 5px;
+    padding: 15px;
+    word-wrap: break-word;
+}
+
+.doc-card h3 {
+    margin-top: 0;
+    font-size: 18px;
+}
+
+.doc-card p {
+    font-size: 14px;
+    color: #7f8c8d;
+}
+
+#uploadStatus, #verifyStatus, #tamperStatus {
+    margin-top: 15px;
+    padding: 10px;
+    border-radius: 5px;
+    background-color: #eaf2f8;
+    border: 1px solid #d4e6f1;
+}
