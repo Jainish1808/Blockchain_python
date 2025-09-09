@@ -3,20 +3,21 @@ import json
 import secrets
 import time
 import sqlite3
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, Query
 from fastapi.security import OAuth2PasswordBearer
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.middleware.cors import CORSMiddleware
 import os
 from eth_account.messages import encode_defunct
 import jwt
 from web3 import Web3
+import base64
 
 from .core.config import contract_instance, w3, JWT_SECRET
 from .services.gemini_scan import get_metadata_from_gemini
-from .services.encrypt import encrypt_data
+from .services.encrypt import encrypt_data, decrypt_data
 
 app = FastAPI()
 
@@ -34,6 +35,10 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 # --- Nonce Database Store (Stateless Connection Model) ---
 NONCE_TTL_SECONDS = 5 * 60  # 5 minutes
 DB_PATH = os.path.join(os.path.dirname(__file__), "nonces.db")
+UPLOADS_DIR = os.path.join(os.path.dirname(__file__), "uploads")
+
+# Create uploads directory
+os.makedirs(UPLOADS_DIR, exist_ok=True)
 
 def get_db_conn():
     """Creates a new database connection for each call."""
@@ -47,6 +52,7 @@ def on_startup():
     print("Initializing database schema...")
     try:
         with get_db_conn() as conn:
+            # Nonces table for authentication
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS nonces (
@@ -56,6 +62,26 @@ def on_startup():
                 )
                 """
             )
+            
+            # Files table for storing uploaded file information
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS uploaded_files (
+                    id INTEGER PRIMARY KEY,
+                    file_hash TEXT UNIQUE NOT NULL,
+                    original_filename TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    content_type TEXT,
+                    file_size INTEGER,
+                    uploaded_by TEXT NOT NULL,
+                    decrypted_metadata TEXT,
+                    blockchain_tx_hash TEXT,
+                    blockchain_block_number INTEGER,
+                    uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            
         print("Database schema initialized.")
     except sqlite3.Error as e:
         print(f"FATAL: Could not initialize database: {e}")
@@ -348,11 +374,42 @@ async def upload_document(
             
             receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
             
+            # Save file locally for display purposes
+            file_path = None
+            try:
+                file_extension = os.path.splitext(file.filename)[1] if file.filename else ""
+                safe_filename = f"{file_hash}{file_extension}"
+                file_path = os.path.join(UPLOADS_DIR, safe_filename)
+                
+                # Save the file
+                with open(file_path, "wb") as f:
+                    f.write(content)
+                print(f"File saved to: {file_path}")
+                
+                # Store file information in database
+                with get_db_conn() as conn:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO uploaded_files 
+                        (file_hash, original_filename, file_path, content_type, file_size, 
+                         uploaded_by, decrypted_metadata, blockchain_tx_hash, blockchain_block_number)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (file_hash, file.filename, file_path, file.content_type, len(content),
+                         current_user, limited_metadata_str, tx_hash.hex(), receipt.blockNumber)
+                    )
+                print(f"File information stored in database")
+                
+            except Exception as save_err:
+                print(f"Warning: Could not save file locally: {save_err}")
+                # Don't fail the upload if file saving fails
+            
             return {
                 "message": "Document uploaded successfully",
                 "transaction_hash": tx_hash.hex(),
                 "block_number": receipt.blockNumber,
-                "file_hash": file_hash
+                "file_hash": file_hash,
+                "gas_used": receipt.gasUsed
             }
         except Exception as e:
             print(f"❌ Blockchain transaction error details:")
@@ -378,8 +435,181 @@ async def upload_document(
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
 
-@app.get("/my-docs", response_model=list[DocumentResponse])
+@app.get("/debug/my-docs")
+async def debug_my_documents(current_user: str = Depends(get_current_user)):
+    """Debug endpoint to check document data structure"""
+    try:
+        with get_db_conn() as conn:
+            cursor = conn.execute(
+                """
+                SELECT file_hash, original_filename, content_type, file_size, 
+                       decrypted_metadata, blockchain_tx_hash, blockchain_block_number,
+                       uploaded_at
+                FROM uploaded_files 
+                WHERE uploaded_by = ?
+                ORDER BY uploaded_at DESC
+                """,
+                (current_user,)
+            )
+            results = cursor.fetchall()
+        
+        print(f"Debug: Found {len(results)} documents for user {current_user}")
+        
+        documents = []
+        for row in results:
+            try:
+                # Parse the decrypted metadata
+                metadata = json.loads(row[4]) if row[4] else {}
+                print(f"Debug: Metadata for {row[0]}: {metadata}")
+                
+                doc = {
+                    "file_hash": row[0],
+                    "original_filename": row[1],
+                    "content_type": row[2],
+                    "file_size": row[3],
+                    "metadata": metadata,
+                    "blockchain_tx_hash": row[5],
+                    "blockchain_block_number": row[6],
+                    "uploaded_at": row[7],
+                    "file_url": f"/file/{row[0]}",
+                    "is_image": row[2].startswith("image/") if row[2] else False
+                }
+                documents.append(doc)
+                print(f"Debug: Created doc object: {doc}")
+            except Exception as e:
+                print(f"Error processing document {row[0]}: {e}")
+                continue
+        
+        return {
+            "count": len(documents),
+            "user": current_user,
+            "documents": documents
+        }
+        
+    except Exception as e:
+        print(f"Error in debug_my_documents: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch documents: {str(e)}")
+
+@app.get("/file/{file_hash}")
+async def get_file(file_hash: str, current_user: str = Depends(get_current_user)):
+    """Serve uploaded files to authenticated users"""
+    try:
+        with get_db_conn() as conn:
+            cursor = conn.execute(
+                "SELECT file_path, original_filename, content_type FROM uploaded_files WHERE file_hash = ? AND uploaded_by = ?",
+                (file_hash, current_user)
+            )
+            result = cursor.fetchone()
+            
+        if not result:
+            raise HTTPException(status_code=404, detail="File not found or access denied")
+        
+        file_path, original_filename, content_type = result
+        
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail="File not found on disk")
+        
+        return FileResponse(
+            path=file_path,
+            filename=original_filename,
+            media_type=content_type
+        )
+        
+    except Exception as e:
+        print(f"Error serving file: {e}")
+        raise HTTPException(status_code=500, detail="Failed to serve file")
+
+@app.get("/public-file/{file_hash}")
+async def get_public_file(file_hash: str, token: str = Query(...)):
+    """Serve uploaded files with token authentication for public access (like img src)"""
+    try:
+        # Verify the token
+        try:
+            payload = decode_jwt(token)
+            current_user = payload.get("publicAddress")
+            if not current_user:
+                raise HTTPException(status_code=401, detail="Invalid token")
+        except Exception:
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+        
+        with get_db_conn() as conn:
+            cursor = conn.execute(
+                "SELECT file_path, original_filename, content_type FROM uploaded_files WHERE file_hash = ? AND uploaded_by = ?",
+                (file_hash, current_user)
+            )
+            result = cursor.fetchone()
+            
+        if not result:
+            raise HTTPException(status_code=404, detail="File not found or access denied")
+        
+        file_path, original_filename, content_type = result
+        
+        if not os.path.exists(file_path):
+            raise HTTPException(status_code=404, detail="File not found on disk")
+        
+        return FileResponse(
+            path=file_path,
+            filename=original_filename,
+            media_type=content_type
+        )
+        
+    except Exception as e:
+        print(f"Error serving public file: {e}")
+        raise HTTPException(status_code=500, detail="Failed to serve file")
+
+@app.get("/my-docs")
 async def get_my_documents(current_user: str = Depends(get_current_user)):
+    """Get user's uploaded documents with rich metadata"""
+    try:
+        # Create a token for this user for public file access
+        token = create_jwt({"publicAddress": current_user, "iat": int(time.time())})
+        
+        with get_db_conn() as conn:
+            cursor = conn.execute(
+                """
+                SELECT file_hash, original_filename, content_type, file_size, 
+                       decrypted_metadata, blockchain_tx_hash, blockchain_block_number,
+                       uploaded_at
+                FROM uploaded_files 
+                WHERE uploaded_by = ?
+                ORDER BY uploaded_at DESC
+                """,
+                (current_user,)
+            )
+            results = cursor.fetchall()
+        
+        documents = []
+        for row in results:
+            try:
+                # Parse the decrypted metadata
+                metadata = json.loads(row[4]) if row[4] else {}
+                
+                documents.append({
+                    "file_hash": row[0],
+                    "original_filename": row[1],
+                    "content_type": row[2],
+                    "file_size": row[3],
+                    "metadata": metadata,
+                    "blockchain_tx_hash": row[5],
+                    "blockchain_block_number": row[6],
+                    "uploaded_at": row[7],
+                    "file_url": f"/file/{row[0]}",
+                    "public_file_url": f"/public-file/{row[0]}?token={token}",
+                    "is_image": row[2].startswith("image/") if row[2] else False
+                })
+            except Exception as e:
+                print(f"Error processing document {row[0]}: {e}")
+                continue
+        
+        return documents
+        
+    except Exception as e:
+        print(f"Error in get_my_documents: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to fetch documents: {str(e)}")
+
+@app.get("/my-docs-legacy", response_model=list[DocumentResponse])
+async def get_my_documents_legacy(current_user: str = Depends(get_current_user)):
+    """Legacy endpoint for blockchain-only document retrieval"""
     if not contract_instance:
         raise HTTPException(status_code=500, detail="Contract not deployed or configured.")
     try:
@@ -407,7 +637,7 @@ async def get_my_documents(current_user: str = Depends(get_current_user)):
         
         return docs
     except Exception as e:
-        print(f"Error in get_my_documents: {e}")
+        print(f"Error in get_my_documents_legacy: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to fetch documents: {str(e)}")
 
 @app.post("/verify")
